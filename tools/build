@@ -1440,6 +1440,10 @@ def bundle(output, inputs, layout, recipe=None, esp_files=None, dry_run=False, d
         efi_names = ('UniXNU.efi', 'Ext4Dxe.efi') if has_linux else ('UniXNU.efi',)
         for name in efi_names:
             shutil.copyfile(output / name, esp_stage / 'EFI/UniXNU' / name)
+        if recipe and not update_only:
+            scan_dir = esp_stage / 'EFI/DARWIN/scan'
+            scan_dir.mkdir(parents=True, exist_ok=True)
+            runpy.run_path(str(REPO / 'tools/build-support/tablet.py'))['region_recipe'](recipe, scan_dir / 'recipe.toml')
     title = 'Update bundle (skip disk.sparse, disk-header.sparse, esp.fat and unixnu.toml)' if update_only else 'Install bundle'
     step(title, python, REPO / 'tools/installer-pack', *(['--update-only'] if update_only else []),
          '--installer-image', installer / 'installer.img', '--disk', disk, '--payload', payload,

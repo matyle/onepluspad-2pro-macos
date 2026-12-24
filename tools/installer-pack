@@ -139,11 +139,14 @@ def main():
         system_disk.store_header_image(out / 'disk-header.sparse', store_bytes, pages, present)
         add('disk', out / 'disk.sparse')
         add('disk_header', out / 'disk-header.sparse')
+        scan_files = ('disk.json', 'root-inventory.json', 'apple.trustcache')
+        for name in scan_files:
+            need((args.disk.parent / name).is_file(), f'Missing {name} beside {args.disk}; rebuild the volumes')
         image = out / 'esp.fat'
         subprocess.run(['mformat', '-i', image, '-C', '-F', '-S', '5', '-M', '4096',
                         '-T', str(GIB // SECTOR), '-h', '1', '-s', '1', '-c', '1', '-H', '0',
                         '-v', 'MACOS_ESP', '::'], check=True)
-        for directory in ('::/EFI', '::/EFI/DARWIN', '::/EFI/UniXNU'):
+        for directory in ('::/EFI', '::/EFI/DARWIN', '::/EFI/DARWIN/scan', '::/EFI/UniXNU'):
             subprocess.run(['mmd', '-i', image, directory], check=True)
         if args.esp_files:
             for entry in sorted(args.esp_files.iterdir()):
@@ -151,6 +154,8 @@ def main():
         subprocess.run(['mcopy', '-i', image, '-o', out / 'unixnu.toml', '::/EFI/UniXNU/unixnu.toml'], check=True)
         for name in ('BOOT.BIN', 'VERSION'):
             subprocess.run(['mcopy', '-i', image, '-o', out / name, '::/EFI/DARWIN/' + name], check=True)
+        for name in scan_files:
+            subprocess.run(['mcopy', '-i', image, '-o', args.disk.parent / name, '::/EFI/DARWIN/scan/' + name], check=True)
         add('esp', image)
     manifest = dict(format=UPDATE_FORMAT if args.update_only else 2, layout=args.layout, model=args.model, **version,
                     store_bytes=store_bytes, files=files)

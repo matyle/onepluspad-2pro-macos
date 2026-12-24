@@ -2269,8 +2269,13 @@ class Acceptance(unittest.TestCase):
             seed = struct.pack('<8sIIQQ', b'DBRDISK1', 1, 4096, disk.stat().st_size, 0)
             payload = out_dir / 'BOOT.BIN'
             payload.write_bytes(struct.pack('<4I1024s', 0, 0, len(seed), 0, b'') + seed)
-            # What the desktop build records beside disk.img: its code inventory.
+            # What the desktop build records beside disk.img: its code inventory, layout and Apple trust cache.
             (out_dir / 'root-inventory.json').write_text(json.dumps(dict(root_stat=root_inputs.disk_stat(disk), records=[])))
+            (out_dir / 'disk.json').write_text(json.dumps(dict(main={})))
+            (out_dir / 'apple.trustcache').write_bytes(b'trustcache')
+            # A region recipe staged by tools/build under --esp-files merges into EFI/DARWIN/scan alongside the scan files.
+            (esp_dir / 'EFI/DARWIN/scan').mkdir(parents=True)
+            (esp_dir / 'EFI/DARWIN/scan/recipe.toml').write_text('[settings]\nlanguage = "en"\n')
             subprocess.run([
                 sys.executable, str(REPO / 'tools/installer-pack'), '--output', str(out_dir),
                 '--layout', layout, '--version', '0.4.0-test', '--disk', str(disk),
@@ -2302,6 +2307,21 @@ class Acceptance(unittest.TestCase):
             self.assertIn('UniXNU.efi', listing)
             self.assertIn('unixnu.toml', listing)
             self.assertEqual('Ext4Dxe.efi' in listing, 'linux' in LAYOUT_SYSTEMS[layout])
+            scan_listing = subprocess.check_output(['mdir', '-b', '-i', str(out_dir / 'esp.fat'), '::/EFI/DARWIN/scan'], text=True)
+            for name in ('disk.json', 'root-inventory.json', 'apple.trustcache', 'recipe.toml'):
+                self.assertIn(name, scan_listing)
+            # Missing a scan file beside disk.img is refused cleanly.
+            (out_dir / 'apple.trustcache').unlink()
+            missing = subprocess.run([
+                sys.executable, str(REPO / 'tools/installer-pack'), '--output', str(self.root / f'missing-{layout}'),
+                '--layout', layout, '--version', '0.4.0-test', '--disk', str(disk),
+                '--payload', str(payload), '--esp-files', str(esp_dir),
+                '--stage0', str(stage0), '--uefi-esp', str(uefi_esp),
+                '--installer-image', str(installer_img),
+            ], capture_output=True, text=True)
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn('apple.trustcache', missing.stderr)
+            (out_dir / 'apple.trustcache').write_bytes(b'trustcache')
             # A disk built for another allocation, or a BOOT.BIN built for another disk, is not packed.
             command = [sys.executable, str(REPO / 'tools/installer-pack'),
                        '--layout', layout, '--version', '0.4.0-test', '--esp-files', str(esp_dir), '--stage0', str(stage0),
@@ -2720,6 +2740,26 @@ class ZeroImage(unittest.TestCase):
             for bad in (0, 4097):
                 with self.assertRaises(ValueError):
                     zero_image(image, bad)
+
+
+class RegionRecipe(unittest.TestCase):
+    def test_region_recipe_optional_settings_and_strips_password(self):
+        tablet = runpy.run_path(str(REPO / 'tools/build-support/tablet.py'))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            # A host recipe without [settings] produces a valid empty [settings] table instead of raising KeyError.
+            no_settings = root / 'no-settings.toml'
+            no_settings.write_text('[files]\n')
+            out_empty = tablet['region_recipe'](no_settings, root / 'empty.toml')
+            self.assertEqual(out_empty.read_text(), '[settings]\n\n')
+            # Credentials are stripped; only language, locale and time_zone are kept.
+            with_creds = root / 'creds.toml'
+            with_creds.write_text('[user]\nname = "a"\npassword = "secret"\n[settings]\nlanguage = "zh-Hans"\nlocale = "zh_CN"\ntime_zone = "Asia/Shanghai"\n')
+            out_region = tablet['region_recipe'](with_creds, root / 'region.toml').read_text()
+            self.assertNotIn('secret', out_region)
+            self.assertIn('language = "zh-Hans"', out_region)
+            self.assertIn('locale = "zh_CN"', out_region)
+            self.assertIn('time_zone = "Asia/Shanghai"', out_region)
 
 
 if __name__ == '__main__':
