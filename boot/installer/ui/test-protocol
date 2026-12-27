@@ -83,8 +83,10 @@ def main():
         # a, shift, S, shift, s, backspace, d; in the proxy 1, symbols, :, 2; back in the password, backspace
         key(2, 357), key(3, 412), key(2, 692), key(3, 412), key(2, 692), key(3, 2980), key(2, 1026),
         PROXY, key(0, 340), key(4, 442), key(2, 3050), key(0, 641), {'tap': '显示'}, PASSWORD, key(3, 3050),
-        {'tap': '连接'}, dict(wifi, connecting='Home-5G', error=None), {'tap': '返回'},
-        wifi, {'tap': '返回'}, dict(wifi, error='dhcp'),
+        {'tap': '连接'}, dict(wifi, connecting='Home-5G', error=None),
+        # While connecting, Connect, Refresh, Back and SSID rows are disabled and must not emit actions or clear psk.
+        {'tap': '连接'}, {'tap': '刷新'}, {'tap': '返回'}, {'tap': '咖啡馆 Wi‑Fi'},
+        wifi, {'tap': '连接'}, {'tap': '返回'}, dict(wifi, error='dhcp'),
         dict(wifi, error='timeout'), dict(wifi, error='dns'), dict(wifi, error='proxy'), dict(wifi, networks=[]),
         *reserved, first['confirm'], {'tap': '返回'}, {'press': '按住 2 秒开始'}, {'wait': 1000}, {'release': 1},
         {'press': '按住 2 秒开始'}, {'wait': 2200}, {'release': 1},
@@ -126,6 +128,7 @@ def main():
         {'action': 'layout', 'id': 'android-macos', 'region': 'zh_CN'}, {'action': 'layout', 'id': 'macos', 'region': 'zh_CN'},
         {'action': 'account', 'user': 'a', 'password': '1', 'confirm': '1'}, {'action': 'default_account'},
         {'action': 'back'}, {'action': 'wifi_scan'}, {'action': 'wifi_connect', 'ssid': 'Home-5G', 'psk': 'aS', 'proxy': '1:2'},
+        {'action': 'wifi_connect', 'ssid': 'Home-5G', 'psk': 'aS', 'proxy': '1:2'},
         {'action': 'back'}, {'action': 'back'}, {'action': 'confirm'}, {'action': 'change_network'},
         {'action': 'reboot'}, {'action': 'reboot'}, {'action': 'mode', 'value': 'update'}, {'action': 'reboot'},
         {'action': 'reboot'}, {'action': 'reboot'},

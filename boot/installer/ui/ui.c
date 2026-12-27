@@ -1048,8 +1048,6 @@ static void on_show(lv_event_t *e)
 static void on_connect(lv_event_t *e)
 {
     (void)e;
-    if (!sel_ssid[0])
-        return;
     snprintf(tried_ssid, sizeof tried_ssid, "%s", sel_ssid);
     cJSON *m = cJSON_CreateObject();
     cJSON_AddStringToObject(m, "action", "wifi_connect");
@@ -1084,6 +1082,10 @@ static void build_wifi(const cJSON *m)
     lv_obj_set_pos(l, M, 330);
     lv_obj_t *scan = button(root, 300, 120, T(S_SCAN), 0, on_action, "wifi_scan");
     lv_obj_set_pos(scan, M + 1500 - 300, 200);
+    if (connecting) {
+        lv_obj_set_clickable(scan, false);
+        lv_obj_set_style_opa(scan, LV_OPA_40, 0);
+    }
     if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(m, "can_back"))) {
         lv_obj_t *bk = button(root, 300, 120, T(S_BACK), 0, on_action, "back");
         lv_obj_align_to(bk, scan, LV_ALIGN_OUT_LEFT_MID, -28, 0);
@@ -1108,10 +1110,12 @@ static void build_wifi(const cJSON *m)
             continue;
         int sel = !strcmp(ssid, sel_ssid);
         lv_obj_t *row = box(list, 0, 0, 1464, 128, sel ? C_SEL : -1, sel ? C_BDR_SEL : -1, 3, 20);
-        lv_obj_set_clickable(row, true);
-        lv_obj_set_style_bg_color(row, lv_color_hex(C_SEL), LV_STATE_PRESSED);
-        lv_obj_set_style_bg_opa(row, LV_OPA_COVER, LV_STATE_PRESSED);
-        lv_obj_add_event_cb(row, on_ssid, LV_EVENT_CLICKED, (void *)ssid);
+        if (!connecting) {
+            lv_obj_set_clickable(row, true);
+            lv_obj_set_style_bg_color(row, lv_color_hex(C_SEL), LV_STATE_PRESSED);
+            lv_obj_set_style_bg_opa(row, LV_OPA_COVER, LV_STATE_PRESSED);
+            lv_obj_add_event_cb(row, on_ssid, LV_EVENT_CLICKED, (void *)ssid);
+        }
         signal_bars(row, (int)jnum(n, "signal", 0));
         l = text(row, ssid, F52, C_FG, 0);
         lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
@@ -1142,8 +1146,10 @@ static void build_wifi(const cJSON *m)
 
     lv_obj_t *go = button(root, rw, 150, T(S_CONNECT), 1, on_connect, NULL);
     lv_obj_set_pos(go, rx, 910);
-    if (!sel_ssid[0] || connecting)
+    if (!sel_ssid[0] || connecting) {
+        lv_obj_set_clickable(go, false);
         lv_obj_set_style_bg_opa(go, LV_OPA_40, 0);
+    }
     if (connecting)
         snprintf(a, sizeof a, T(S_CONNECTING), connecting);
     else if (error && !strcmp(sel_ssid, tried_ssid))

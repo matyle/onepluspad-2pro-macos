@@ -361,8 +361,11 @@ class SessionProxy(unittest.TestCase):
         self.dir = Path(tempfile.mkdtemp())
         self.addCleanup(subprocess.run, ['rm', '-rf', str(self.dir)])
         self.calls = self.dir / 'calls'
+        self.env_log = self.dir / 'env'
         net = self.dir / 'erhai-net'
-        net.write_text(f'#!/bin/sh\necho "$@" >>{self.calls}\n[ "$3" = no-dns ] && {{ echo dns; exit 1; }}\nexit 0\n')
+        net.write_text(f'#!/bin/sh\necho "$@" >>{self.calls}\n'
+                       f'echo "$http_proxy|$https_proxy|$HTTP_PROXY|$HTTPS_PROXY" >>{self.env_log}\n'
+                       f'[ "$3" = no-dns ] && {{ echo dns; exit 1; }}\nexit 0\n')
         net.chmod(0o755)
         self.sent = []
         self.server = setup.Server(self.sent.append, net=str(net), release={}, reboot=lambda action: None,
@@ -370,6 +373,7 @@ class SessionProxy(unittest.TestCase):
         self.server.confirm = lambda: dict(screen='confirm')
 
     def join(self, proxy, ssid='home', psk='secret'):
+        self.server.send(self.server.wifi())
         self.server.handle(dict(action='wifi_connect', ssid=ssid, psk=psk, proxy=proxy))
         message = json.loads(self.sent[-1])
         return message.get('error') or message['screen']
@@ -405,9 +409,12 @@ class SessionProxy(unittest.TestCase):
         settime.assert_called_once_with(time.CLOCK_REALTIME, 1798123802)
 
     def test_an_empty_field_takes_the_proxy_away(self):
+        url = f'http://127.0.0.1:{self.proxy.port}'
         self.assertEqual(self.join(f'127.0.0.1:{self.proxy.port}'), 'confirm')
-        self.assertEqual(os.environ.get('https_proxy'), f'http://127.0.0.1:{self.proxy.port}')
+        self.assertEqual(os.environ.get('https_proxy'), url)
+        self.assertEqual(self.env_log.read_text().splitlines()[-1], '|'.join([url] * 4))
         self.assertEqual(self.join(''), 'confirm')
+        self.assertEqual(self.env_log.read_text().splitlines()[-1], '|||')
         self.assertFalse(set(PROXY_VARIABLES) & set(os.environ))
 
     def test_a_proxy_not_host_and_port_is_refused_before_joining(self):
@@ -417,11 +424,26 @@ class SessionProxy(unittest.TestCase):
         self.assertFalse(self.calls.exists())
 
     def test_a_proxy_that_does_not_answer_is_reported_after_joining(self):
+        self.assertEqual(self.join(f'127.0.0.1:{self.proxy.port}'), 'confirm')
+        self.calls.unlink()
         closed = socket.create_server(('127.0.0.1', 0))
         port = closed.getsockname()[1]
         closed.close()
         self.assertEqual(self.join(f'127.0.0.1:{port}'), 'proxy')
         self.assertEqual(self.calls.read_text().split(), ['connect', '--', 'home', 'secret'])
+        self.assertEqual(self.env_log.read_text().splitlines()[-1], '|'.join([f'http://127.0.0.1:{port}'] * 4))
+        self.assertFalse(set(PROXY_VARIABLES) & set(os.environ))
+
+    def test_failed_join_clears_prior_proxy_and_does_not_leak_candidate(self):
+        self.assertEqual(self.join(f'127.0.0.1:{self.proxy.port}'), 'confirm')
+        self.assertEqual(self.join('10.0.0.9:8080', ssid='no-dns'), 'dns')
+        self.assertEqual(self.env_log.read_text().splitlines()[-1], '|'.join(['http://10.0.0.9:8080'] * 4))
+        self.assertFalse(set(PROXY_VARIABLES) & set(os.environ))
+
+        self.assertEqual(self.join(f'127.0.0.1:{self.proxy.port}'), 'confirm')
+        self.assertEqual(self.join('', ssid='no-dns'), 'dns')
+        self.assertEqual(self.env_log.read_text().splitlines()[-1], '|||')
+        self.assertFalse(set(PROXY_VARIABLES) & set(os.environ))
 
     def test_hyphen_prefixed_wifi_credentials_use_end_of_options(self):
         self.assertEqual(self.join('', ssid='-Home', psk='-example01'), 'confirm')

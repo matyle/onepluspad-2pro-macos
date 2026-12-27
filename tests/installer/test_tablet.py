@@ -1624,6 +1624,7 @@ class Protocol(unittest.TestCase):
         server.layouts = lambda: dict(screen='layouts')
         server.confirm = lambda: dict(screen='confirm')
         server.online = lambda: True
+        server.send(dict(screen='welcome'))
         server.handle(dict(action='mode', value='reinstall-macos'))
         server.handle(dict(action='layout', id='macos'))
         self.assertEqual(server.current()['screen'], 'account')
@@ -1639,6 +1640,7 @@ class Protocol(unittest.TestCase):
         server.handle(dict(action='default_account'))
         self.assertFalse(server.account)
         for mode in ('update', 'restore-android'):
+            server.send(dict(screen='welcome'))
             server.handle(dict(action='mode', value=mode))
             self.assertEqual(server.current()['screen'], 'confirm')
 
@@ -1648,6 +1650,7 @@ class Protocol(unittest.TestCase):
         server = setup.Server(sent.append, net='/nonexistent/erhai-net', release={}, reboot=lambda a: None,
                               installer_options={}, mark=lambda: None)
         server.probe = type('Probe', (), {'installed_layout': lambda self: 'macos', 'new_macos': lambda self: None})()
+        server.send(dict(screen='welcome'))
         server.handle(dict(action='mode', value='update'))
         error = self.check(sent[-1])
         self.assertEqual((error['screen'], error['step']), ('error', 'check'))
@@ -1668,6 +1671,7 @@ class Protocol(unittest.TestCase):
             server.online = lambda: True
             watch = threading.Thread(target=server.watch_host, daemon=True)
             watch.start()
+            server.send(server.welcome())
             server.handle(dict(action='check_update'))
             check = server.checking
             host.touch()
@@ -1807,6 +1811,57 @@ class Protocol(unittest.TestCase):
         server.worker.join()
         error = json.loads(sent[-1])
         self.assertEqual((error['screen'], error['detail']), ('error', 'could not restore read-only'))
+
+    def test_offline_retry_back_from_wifi_returns_before_confirm(self):
+        server, sent, t = self.confirm_install()
+        t.assembly.assemble = mock.Mock(side_effect=RuntimeError('HTTP 404'))
+        server.handle(dict(action='confirm'))
+        server.worker.join()
+        self.assertEqual(json.loads(sent[-1])['screen'], 'error')
+        server.online = lambda: False
+        server.handle(dict(action='back'))
+        self.assertEqual(json.loads(sent[-1])['screen'], 'wifi')
+        server.handle(dict(action='back'))
+        self.assertEqual(json.loads(sent[-1])['screen'], 'account')
+
+    def test_wrong_screen_actions_are_ignored_and_keep_release_check(self):
+        answer = threading.Event()
+
+        def latest():
+            answer.wait(10)
+            return dict(version='0.16.0')
+        server, sent, _ = self.confirm_install()
+        server.latest_release = latest
+        server.release = dict(version='0.16.0')
+        # On confirm, wifi/welcome actions must be ignored.
+        count = len(sent)
+        for action in (dict(action='wifi_scan'), dict(action='wifi_connect', ssid='home', psk='x'),
+                       dict(action='mode', value='install'), dict(action='check_update')):
+            server.handle(action)
+        self.assertEqual(len(sent), count)
+        # Return to welcome with a release check in flight; wrong-screen and no-op actions must not cancel it.
+        for _ in range(3):
+            server.handle(dict(action='back'))
+        self.assertEqual(json.loads(sent[-1])['screen'], 'welcome')
+        server.handle(dict(action='check_update'))
+        check = server.checking
+        self.assertEqual(json.loads(sent[-1])['update_check']['state'], 'checking')
+        before = len(sent)
+        for action in (dict(action='wifi_scan'), dict(action='wifi_connect', ssid='home', psk='x'),
+                       dict(action='default_system', value='macos')):
+            server.handle(action)
+        self.assertEqual(len(sent), before)
+        answer.set()
+        check.join(10)
+        self.assertEqual(json.loads(sent[-1])['update_check']['state'], 'up_to_date')
+        # On wifi, welcome actions must be ignored.
+        server.online = lambda: False
+        server.handle(dict(action='check_update'))
+        self.assertEqual(json.loads(sent[-1])['screen'], 'wifi')
+        before = len(sent)
+        for action in (dict(action='mode', value='install'), dict(action='check_update')):
+            server.handle(action)
+        self.assertEqual(len(sent), before)
 
     def test_an_error_shows_the_step_and_retry_carries_on(self):
         server, sent, t = self.confirm_install()

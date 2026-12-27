@@ -52,6 +52,7 @@ REBOOT_SECONDS = 10
 PROXY = re.compile(r'(?:http://)?([A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\]):([0-9]{1,5})')
 # Linux sends a SYN at 0, 1 and 3 s (initial RTO 1 s, RFC 6298 2.1, doubled each time): three tries.
 PROXY_TIMEOUT = 5
+PROXY_ENV = ('http_proxy', 'https_proxy', 'HTTP_PROXY', 'HTTPS_PROXY')
 
 
 class Log(io.TextIOBase):
@@ -360,8 +361,9 @@ class Server(tablet.Events):
         except (RuntimeError, ValueError, AttributeError):
             return False
 
-    def erhai_net(self, *args):
-        result = subprocess.run([self.net, *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120)
+    def erhai_net(self, *args, env=None):
+        result = subprocess.run([self.net, *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                timeout=120, env=env)
         self.report(f'erhai-net {args[0]}: exit {result.returncode}')
         if result.returncode:
             raise RuntimeError(result.stdout.strip())
@@ -383,10 +385,14 @@ class Server(tablet.Events):
         if typed and not (proxy and 1 <= int(proxy[2]) <= 65535):
             self.send(self.wifi(error='proxy'))
             return
-        self.use_proxy(f'http://{proxy[1]}:{int(proxy[2])}' if typed else None)
+        url = f'http://{proxy[1]}:{int(proxy[2])}' if typed else None
+        # Clear any prior network's proxy before erhai-net drops the old association; pass a candidate only to erhai-net
+        # until both association and the proxy reachability probe succeed.
+        self.use_proxy(None)
+        env = {**os.environ, **{name: url for name in PROXY_ENV}} if url else None
         self.send(self.wifi(connecting=ssid))
         try:
-            self.erhai_net('connect', '--', ssid, psk)
+            self.erhai_net('connect', '--', ssid, psk, env=env)
         except RuntimeError as error:
             reason = str(error).split()[0] if str(error).split() else 'timeout'
             self.send(self.wifi(error=reason if reason in ('auth', 'dhcp', 'dns', 'timeout') else 'timeout'))
@@ -401,6 +407,7 @@ class Server(tablet.Events):
                 self.report(f'HTTP proxy: {error}')
                 self.send(self.wifi(error='proxy'))
                 return
+            self.use_proxy(url)
         # Back from the next screen shows the list, not the connection that has finished.
         self.history[-1] = self.wifi()
         if self.mode == 'check-update':
@@ -410,7 +417,7 @@ class Server(tablet.Events):
 
     def use_proxy(self, url):
         """Requests of this process and of the programs it starts go through URL, or straight out when it is None."""
-        for name in ('http_proxy', 'https_proxy', 'HTTP_PROXY', 'HTTPS_PROXY'):
+        for name in PROXY_ENV:
             if url:
                 os.environ[name] = url
             else:
@@ -582,11 +589,11 @@ class Server(tablet.Events):
             return
         if self.yield_to_host():
             return
-        self.checking = None   # any other action leaves the welcome screen, or asks anew
         if kind == 'default_system' and screen == 'welcome':
             boot = (self.current()['installed'] or {}).get('boot')
             target = action.get('value')
             if boot and target in boot['systems'] and target != boot['default']:
+                self.checking = None
                 self.history.clear()   # Retry must re-read the menu even if unmount failed after the rename.
                 with contextlib.redirect_stdout(self.log):
                     self.probe.set_default_system(target)
@@ -594,7 +601,8 @@ class Server(tablet.Events):
                 if self.esp.get('default') != target:
                     raise RuntimeError('Could not verify the default system on the ESP')
                 self.send(self.welcome(saved=True))
-        elif kind == 'check_update':
+        elif kind == 'check_update' and screen == 'welcome':
+            self.checking = None
             self.mode = 'check-update'
             self.change = self.target_release = None
             if self.online():
@@ -602,10 +610,12 @@ class Server(tablet.Events):
             else:
                 self.send(self.wifi(networks=self.scan()))
         elif kind == 'change_network' and screen == 'welcome':
+            self.checking = None
             # The release check failed; it runs again once a network is joined.
             self.mode = 'check-update'
             self.send(self.wifi(networks=self.scan()))
-        elif kind == 'mode':
+        elif kind == 'mode' and screen == 'welcome':
+            self.checking = None
             self.mode = action['value']
             self.change = self.target_release = None
             self.account = {}
@@ -619,11 +629,13 @@ class Server(tablet.Events):
             else:
                 self.send(self.confirm())
         elif kind == 'layout' and screen == 'layouts':
+            self.checking = None
             self.layout, self.sizes = action['id'], action.get('sizes') or {}
             self.region = action.get('region', self.region)
             self.history[-1] = self.layouts()   # what Back shows
             self.send(dict(screen='account', error=None))
         elif kind in ('account', 'default_account') and screen == 'account':
+            self.checking = None
             self.account = {}
             if kind == 'account':
                 user, password = action['user'], action['password']
@@ -635,18 +647,23 @@ class Server(tablet.Events):
             # Back from the next screen shows the fields, not a fault that has been corrected.
             self.history[-1] = dict(screen='account', error=None)
             self.send(self.wifi(networks=self.scan()) if not self.online() else self.confirm())
-        elif kind == 'wifi_scan':
+        elif kind == 'wifi_scan' and screen == 'wifi':
+            self.checking = None
             self.send(self.wifi(networks=self.scan()))
-        elif kind == 'wifi_connect':
+        elif kind == 'wifi_connect' and screen == 'wifi':
+            self.checking = None
             self.connect(action['ssid'], action.get('psk', ''), action.get('proxy', ''))
         elif kind == 'confirm' and screen == 'confirm':
+            self.checking = None
             self.network_change.clear()
             self.worker = threading.Thread(target=self.run, daemon=True)
             self.worker.start()
         elif kind in ('back', 'retry'):
+            self.checking = None
             self.back()
         elif kind in ('reboot', 'poweroff') and not self.stopping:
             # The countdown and the button may both send it: the first one counts.
+            self.checking = None
             self.stopping = True
             self.flush_log()
             in_b = kind == 'reboot' and self.current() and self.current().get('note') == 'slot-b'
@@ -663,6 +680,7 @@ class Server(tablet.Events):
                 self.change = self.probe.new_macos()   # none is left once the new system was committed
                 self.esp = self.probe.read_esp()
             if self.needs_network() and not self.online():
+                self.history.pop()
                 self.send(self.wifi(networks=self.scan()))
             else:
                 self.send(self.confirm())
