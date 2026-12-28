@@ -119,12 +119,14 @@ static inline ErhaiOskTarget erhai_osk_target(ErhaiOskFacts now) {
     return target;
 }
 
-// Whether the system's keyboard has to be switched. Where it is the only way to type it comes back whenever it is closed;
+// Whether the system's keyboard has to be switched. Where it is the only way to type it comes back whenever it is closed
+// or its Assistive Control process is not running (UAVirtualKeyboardIsEnabled reads only virtualKeyboardOnOff in
+// com.apple.universalaccess, while _UniversalAccessAssistiveControlIsRunning checks com.apple.AssistiveControl.running);
 // otherwise it is closed once and is then the user's to open. LAST is what was wanted before.
-static inline bool erhai_osk_switches(enum ErhaiOskState *last, enum ErhaiOskState wanted, bool enabled) {
+static inline bool erhai_osk_switches(enum ErhaiOskState *last, enum ErhaiOskState wanted, bool enabled, bool running) {
     const bool changed = wanted != *last;
     *last = wanted;
-    return wanted == ERHAI_OSK_ON ? !enabled : wanted == ERHAI_OSK_OFF && enabled && changed;
+    return wanted == ERHAI_OSK_ON ? !(enabled && running) : wanted == ERHAI_OSK_OFF && (enabled || running) && changed;
 }
 
 #ifdef __cplusplus
